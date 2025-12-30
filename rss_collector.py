@@ -479,17 +479,21 @@ def generate_product_table(entries):
     
     for product, cves in sorted_products[:20]:  # 상위 20개만
         cve_count = len(cves)
-        max_cvss = max([c['cvss'] for c in cves])
+        
+        # None이 아닌 CVSS 점수만 필터링
+        valid_cvss = [c['cvss'] for c in cves if c.get('cvss') is not None and isinstance(c.get('cvss'), (int, float))]
+        max_cvss = max(valid_cvss) if valid_cvss else 0
         kev_count = sum([1 for c in cves if c['kev']])
         kev_text = f"⚠️ {kev_count}건" if kev_count > 0 else "-"
         
         cvss_color = "#d9534f" if max_cvss >= 9.0 else "#f0ad4e" if max_cvss >= 7.0 else "#5bc0de"
+        cvss_display = f"{max_cvss:.1f}" if max_cvss > 0 else "N/A"
         
         table_html += f"""
                 <tr>
                     <td style="padding: 10px; border: 1px solid #ddd;">{product}</td>
                     <td style="padding: 10px; text-align: center; border: 1px solid #ddd;">{cve_count}</td>
-                    <td style="padding: 10px; text-align: center; border: 1px solid #ddd; color: {cvss_color}; font-weight: bold;">{max_cvss}</td>
+                    <td style="padding: 10px; text-align: center; border: 1px solid #ddd; color: {cvss_color}; font-weight: bold;">{cvss_display}</td>
                     <td style="padding: 10px; text-align: center; border: 1px solid #ddd;">{kev_text}</td>
                 </tr>
         """
@@ -903,7 +907,7 @@ def main():
                     'product': f"{vuln.get('vendorProject', 'Unknown')} {vuln.get('product', '')}".strip(),
                     'vendor': vuln.get('vendorProject', 'Unknown'),
                     'in_kev': True,
-                    'cvss_score': 'KEV'  # KEV는 CVSS와 별개
+                    'cvss_score': None  # KEV는 CVSS 별도 관리
                 })
                 kev_count += 1
         
