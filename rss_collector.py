@@ -664,10 +664,14 @@ def generate_html_email(entries, days=0):
         </div>
         """
     else:
+        # 카테고리별 개수 계산
+        news_count = sum(1 for e in entries if e.get('category') == '보안 뉴스')
+        vuln_count = len(entries) - news_count
+        
         html += f"""
         <div class="summary">
             <h2>📊 요약</h2>
-            <p>총 <strong>{len(entries)}개</strong>의 {date_range} 보안 뉴스를 찾았습니다.</p>
+            <p>총 <strong>{news_count}개 보안뉴스</strong>, <strong>{vuln_count}개 취약점</strong>을 찾았습니다. ({date_range})</p>
         </div>
         """
         
