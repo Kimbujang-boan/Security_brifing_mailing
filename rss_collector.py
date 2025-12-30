@@ -427,8 +427,8 @@ def fetch_nvd_api(days=0, debug=False):
             in_kev = is_in_cisa_kev(cve_id)
             kev_marker = " ⚠️ (실제 악용)" if in_kev else ""
             
-            # 제품명 추출 (CPE에서 추출 - 더 정확함)
-            products = extract_products_from_cve(cve)
+            # 제품명 추출 (CPE 우선, 없으면 텍스트 파싱)
+            products = extract_products_from_cve(cve, description=description, title=cve_id)
             product = products[0] if products else "Unknown Product"
             
             nvd_entries.append({
