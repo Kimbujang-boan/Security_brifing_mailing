@@ -198,35 +198,6 @@ def extract_products_from_cve(cve_data, description="", title=""):
         return ["Unknown Product"]
     
     return list(products)
-    
-    Args:
-        cve_data: NVD API에서 받은 CVE 데이터
-        
-    Returns:
-        list: 제품명 리스트 (중복 제거됨)
-    """
-    products = set()
-    
-    # configurations에서 CPE 추출
-    configurations = cve_data.get('configurations', [])
-    
-    for config in configurations:
-        nodes = config.get('nodes', [])
-        for node in nodes:
-            cpe_matches = node.get('cpeMatch', [])
-            for cpe_match in cpe_matches:
-                if cpe_match.get('vulnerable', True):  # 취약한 제품만
-                    cpe_uri = cpe_match.get('criteria', '')
-                    if cpe_uri:
-                        product = parse_cpe_uri(cpe_uri)
-                        if product != "Unknown Product":
-                            products.add(product)
-    
-    # 제품이 없으면 Unknown 반환
-    if not products:
-        return ["Unknown Product"]
-    
-    return list(products)
 
 
 def is_within_days(published_date_str, days=0, debug=False):
