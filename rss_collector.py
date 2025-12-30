@@ -19,6 +19,8 @@ from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
 import os
 import json
+import pytz
+import re
 
 # Windows 콘솔 UTF-8 인코딩 설정
 if sys.platform == 'win32':
@@ -46,6 +48,64 @@ VULNERABILITY_NEWS_RSS_URLS = [
     
     # 참고: NVD는 API로 별도 수집 (RSS는 구식 데이터)
 ]
+
+# CVSS 최소 점수 (이 점수 이상만 표시)
+MIN_CVSS_SCORE = 4.0
+
+# 한국 시간대
+KST = pytz.timezone('Asia/Seoul')
+
+# CISA KEV 캐시 (빠른 조회를 위해)
+CISA_KEV_CACHE = set()
+
+
+def load_cisa_kev():
+    """CISA KEV (Known Exploited Vulnerabilities) 목록 로드"""
+    global CISA_KEV_CACHE
+    
+    try:
+        url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+        
+        data = response.json()
+        vulnerabilities = data.get('vulnerabilities', [])
+        
+        for vuln in vulnerabilities:
+            cve_id = vuln.get('cveID', '')
+            if cve_id:
+                CISA_KEV_CACHE.add(cve_id)
+        
+        print(f"✅ CISA KEV 로드 완료: {len(CISA_KEV_CACHE)}개")
+    except Exception as e:
+        print(f"⚠️ CISA KEV 로드 실패 (계속 진행): {e}")
+
+
+def is_in_cisa_kev(cve_id):
+    """CVE가 CISA KEV에 있는지 확인"""
+    return cve_id in CISA_KEV_CACHE
+
+
+def extract_product_from_cve_description(description, cve_id):
+    """CVE 설명에서 제품명 추출"""
+    # 간단한 패턴 매칭으로 제품명 추출
+    patterns = [
+        r'(?:in|affecting|for)\s+([A-Z][A-Za-z0-9\s\-\.]+?)(?:\s+(?:through|before|prior|version|v\d))',
+        r'([A-Z][A-Za-z0-9\s\-\.]+?)\s+(?:vulnerability|allows|could|has)',
+    ]
+    
+    for pattern in patterns:
+        match = re.search(pattern, description)
+        if match:
+            product = match.group(1).strip()
+            if len(product) > 3 and len(product) < 50:
+                return product
+    
+    # CVE ID에서 제품명 추출 시도
+    if '-' in cve_id:
+        return "Unknown Product"
+    
+    return "Unknown Product"
 
 
 def is_within_days(published_date_str, days=0, debug=False):
@@ -230,22 +290,42 @@ def fetch_nvd_api(days=0, debug=False):
             
             # CVSS 점수 추출 (있는 경우)
             metrics = cve.get('metrics', {})
-            cvss_score = 'N/A'
+            cvss_score = None
             if 'cvssMetricV31' in metrics and metrics['cvssMetricV31']:
-                cvss_score = metrics['cvssMetricV31'][0].get('cvssData', {}).get('baseScore', 'N/A')
+                cvss_score = metrics['cvssMetricV31'][0].get('cvssData', {}).get('baseScore', None)
             elif 'cvssMetricV2' in metrics and metrics['cvssMetricV2']:
-                cvss_score = metrics['cvssMetricV2'][0].get('cvssData', {}).get('baseScore', 'N/A')
+                cvss_score = metrics['cvssMetricV2'][0].get('cvssData', {}).get('baseScore', None)
+            
+            # CVSS 4.0 미만은 스킵
+            if cvss_score is None or cvss_score < MIN_CVSS_SCORE:
+                if debug:
+                    print(f"  [DEBUG] {cve_id} - CVSS {cvss_score}, 스킵 (최소 {MIN_CVSS_SCORE} 필요)")
+                continue
+            
+            # CISA KEV 확인
+            in_kev = is_in_cisa_kev(cve_id)
+            kev_marker = " ⚠️ (실제 악용)" if in_kev else ""
+            
+            # 제품명 추출
+            product = extract_product_from_cve_description(description, cve_id)
             
             nvd_entries.append({
                 'category': '취약점 뉴스',
                 'feed_title': 'NVD (National Vulnerability Database)',
-                'title': f"{cve_id} (CVSS: {cvss_score})",
+                'title': f"{cve_id} (CVSS: {cvss_score}){kev_marker}",
                 'link': f"https://nvd.nist.gov/vuln/detail/{cve_id}",
                 'published': published,
-                'summary': description[:300] if description else 'No description available.'
+                'summary': description[:300] if description else 'No description available.',
+                'cvss_score': cvss_score,
+                'in_kev': in_kev,
+                'product': product,
+                'cve_id': cve_id
             })
         
-        print(f"✅ 완료: NVD API - {len(nvd_entries)}개의 CVE 수집")
+        filtered_count = len(nvd_entries)
+        total_count = len(vulnerabilities)
+        print(f"✅ 완료: NVD API - {filtered_count}개의 CVE 수집 (전체 {total_count}개 중 CVSS {MIN_CVSS_SCORE}+ 필터링)")
+
         
     except requests.exceptions.Timeout:
         print(f"❌ NVD API 타임아웃")
@@ -261,6 +341,74 @@ def fetch_nvd_api(days=0, debug=False):
     return nvd_entries
 
 
+def generate_product_table(entries):
+    """CVE 항목에서 취약한 제품 테이블 생성"""
+    products = {}
+    
+    for entry in entries:
+        if entry.get('cvss_score') and entry.get('cvss_score') >= MIN_CVSS_SCORE:
+            product = entry.get('product', 'Unknown')
+            cve_id = entry.get('cve_id', entry. get('title', '').split()[0])
+            cvss = entry.get('cvss_score', 'N/A')
+            in_kev = entry.get('in_kev', False)
+            
+            if product not in products:
+                products[product] = []
+            
+            products[product].append({
+                'cve': cve_id,
+                'cvss': cvss,
+                'kev': in_kev
+            })
+    
+    if not products:
+        return ""
+    
+    table_html = """
+    <div class="product-table">
+        <h2 style="color: #667eea; margin-bottom: 15px;">📊 취약한 제품 요약 (CVSS 4.0+)</h2>
+        <table style="width: 100%; border-collapse: collapse; background-color: white;">
+            <thead>
+                <tr style="background-color: #667eea; color: white;">
+                    <th style="padding: 12px; text-align: left; border: 1px solid #ddd;">제품명</th>
+                    <th style="padding: 12px; text-align: center; border: 1px solid #ddd;">CVE 수</th>
+                    <th style="padding: 12px; text-align: center; border: 1px solid #ddd;">최고 CVSS</th>
+                    <th style="padding: 12px; text-align: center; border: 1px solid #ddd;">실제 악용</th>
+                </tr>
+            </thead>
+            <tbody>
+    """
+    
+    # 제품별로 정렬 (CVE 수 기준)
+    sorted_products = sorted(products.items(), key=lambda x: len(x[1]), reverse=True)
+    
+    for product, cves in sorted_products[:20]:  # 상위 20개만
+        cve_count = len(cves)
+        max_cvss = max([c['cvss'] for c in cves])
+        kev_count = sum([1 for c in cves if c['kev']])
+        kev_text = f"⚠️ {kev_count}건" if kev_count > 0 else "-"
+        
+        cvss_color = "#d9534f" if max_cvss >= 9.0 else "#f0ad4e" if max_cvss >= 7.0 else "#5bc0de"
+        
+        table_html += f"""
+                <tr>
+                    <td style="padding: 10px; border: 1px solid #ddd;">{product}</td>
+                    <td style="padding: 10px; text-align: center; border: 1px solid #ddd;">{cve_count}</td>
+                    <td style="padding: 10px; text-align: center; border: 1px solid #ddd; color: {cvss_color}; font-weight: bold;">{max_cvss}</td>
+                    <td style="padding: 10px; text-align: center; border: 1px solid #ddd;">{kev_text}</td>
+                </tr>
+        """
+    
+    table_html += """
+            </tbody>
+        </table>
+    </div>
+    <br><br>
+    """
+    
+    return table_html
+
+
 def generate_html_email(entries, days=0):
     """
     수집된 항목을 HTML 이메일 형식으로 변환
@@ -273,7 +421,18 @@ def generate_html_email(entries, days=0):
         str: HTML 형식의 이메일 본문
     """
     date_range = "오늘자" if days == 0 else f"최근 {days+1}일간"
-    current_date = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    # KST 시간으로 표시
+    from pytz import timezone
+    KST = timezone('Asia/Seoul')
+    current_time_kst = datetime.now(KST)
+    current_date = current_time_kst.strftime('%Y-%m-%d %H:%M:%S KST')
+    
+    # 수집 소스 목록 생성
+    sources = set()
+    for entry in entries:
+        sources.add(entry.get('feed_title', 'Unknown'))
+    sources_list = ", ".join(sorted(sources))
     
     html = f"""
     <!DOCTYPE html>
@@ -326,20 +485,20 @@ def generate_html_email(entries, days=0):
                 align-items: center;
                 margin-bottom: 10px;
             }}
-            .category-badge {{
+            .badge {{
                 display: inline-block;
                 padding: 4px 12px;
                 border-radius: 12px;
                 font-size: 12px;
                 font-weight: bold;
-                margin-right: 10px;
+                margin-right: 8px;
             }}
-            .security-news {{
-                background-color: #ff6b6b;
+            .badge-security {{
+                background-color: #e74c3c;
                 color: white;
             }}
-            .vuln-news {{
-                background-color: #4ecdc4;
+            .badge-vulnerability {{
+                background-color: #16a085;
                 color: white;
             }}
             .feed-title {{
@@ -347,7 +506,7 @@ def generate_html_email(entries, days=0):
                 font-size: 14px;
             }}
             .entry-title {{
-                font-size: 18px;
+                font-size: 16px;
                 font-weight: bold;
                 color: #2c3e50;
                 margin: 10px 0;
@@ -394,6 +553,7 @@ def generate_html_email(entries, days=0):
             <h1>🔒 보안 뉴스 RSS 수집 결과</h1>
             <p>수집 일시: {current_date}</p>
             <p>수집 범위: {date_range}</p>
+            <p style="font-size: 12px; margin-top: 15px;">수집 소스: {sources_list}</p>
         </div>
     """
     
@@ -411,6 +571,12 @@ def generate_html_email(entries, days=0):
             <p>총 <strong>{len(entries)}개</strong>의 {date_range} 보안 뉴스를 찾았습니다.</p>
         </div>
         """
+        
+        # 제품 요약 테이블 추가
+        product_table = generate_product_table(entries)
+        if product_table:
+            html += product_table
+
         
         for i, entry in enumerate(entries, 1):
             category_class = "security-news" if entry['category'] == "보안 뉴스" else "vuln-news"
@@ -566,12 +732,16 @@ def main():
     
     args = parser.parse_args()
     
+    # KST 시간으로 표시
+    current_time_kst = datetime.now(KST)
+    
     print("=" * 80)
     print("보안 뉴스 RSS 피드 수집기")
     print("=" * 80)
-    print(f"현재 날짜: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"현재 날짜: {current_time_kst.strftime('%Y-%m-%d %H:%M:%S KST')}")
     date_range = "오늘" if args.days == 0 else f"최근 {args.days+1}일"
     print(f"수집 범위: {date_range}")
+    print(f"CVSS 필터링: {MIN_CVSS_SCORE}점 이상만 표시")
     if args.debug:
         print("디버그 모드: 활성화")
     print("=" * 80)
@@ -579,6 +749,10 @@ def main():
     # SSL 경고 무시 (일부 사이트의 SSL 인증서 문제 회피)
     import urllib3
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    
+    # CISA KEV 목록 로드
+    print("\n🔍 CISA KEV (실제 악용된 취약점) 목록 로드 중...")
+    load_cisa_kev()
     
     all_entries = []
     
