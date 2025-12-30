@@ -873,6 +873,45 @@ def main():
     nvd_cves = fetch_nvd_api(args.days, args.debug)
     all_entries.extend(nvd_cves)
     
+    # CISA KEV에서 실제 악용 중인 CVE 수집 (30일 확장)
+    print("\n\n⚠️  CISA KEV 실제 악용 CVE 수집 중 (최근 30일)...")
+    print("=" * 80)
+    try:
+        url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+        response = requests.get(url, timeout=10)
+        response.raise_for_status()
+        
+        data = response.json()
+        vulnerabilities = data.get('vulnerabilities', [])
+        
+        # 최근 30일 이내 추가된 CVE만 필터링
+        cutoff_date = (datetime.now(KST) - timedelta(days=30)).strftime('%Y-%m-%d')
+        kev_count = 0
+        
+        for vuln in vulnerabilities:
+            date_added = vuln.get('dateAdded', '')
+            if date_added >= cutoff_date:
+                cve_id = vuln.get('cveID', '')
+                all_entries.append({
+                    'category': '⚠️ 실제 악용 (CISA KEV)',
+                    'feed_title': 'CISA Known Exploited Vulnerabilities',
+                    'title': f"{cve_id} - {vuln.get('vulnerabilityName', 'Unknown')}",
+                    'cve_id': cve_id,
+                    'published': date_added,
+                    'link': f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                    'summary': f"{vuln.get('shortDescription', '')} | Required Action: {vuln.get('requiredAction', '')} | Due Date: {vuln.get('dueDate', '')}",
+                    'product': f"{vuln.get('vendorProject', 'Unknown')} {vuln.get('product', '')}".strip(),
+                    'vendor': vuln.get('vendorProject', 'Unknown'),
+                    'in_kev': True,
+                    'cvss_score': 'KEV'  # KEV는 CVSS와 별개
+                })
+                kev_count += 1
+        
+        print(f"✅ 완료: 최근 30일 내 CISA KEV - {kev_count}개")
+        
+    except Exception as e:
+        print(f"❌ CISA KEV 수집 실패: {e}")
+    
     # 결과 출력
     print("\n\n" + "=" * 80)
     print("📊 수집 결과")
