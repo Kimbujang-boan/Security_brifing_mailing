@@ -466,18 +466,20 @@ def generate_product_table(entries):
     products = {}
     
     for entry in entries:
-        if entry.get('cvss_score') and entry.get('cvss_score') >= MIN_CVSS_SCORE:
+        # CVSS 4.0+ 또는 실제 악용(KEV) 항목 포함
+        cvss = entry.get('cvss_score')
+        in_kev = entry.get('in_kev', False)
+        
+        if (cvss and cvss >= MIN_CVSS_SCORE) or in_kev:
             product = entry.get('product', 'Unknown')
-            cve_id = entry.get('cve_id', entry. get('title', '').split()[0])
-            cvss = entry.get('cvss_score', 'N/A')
-            in_kev = entry.get('in_kev', False)
+            cve_id = entry.get('cve_id', entry.get('title', '').split()[0])
             
             if product not in products:
                 products[product] = []
             
             products[product].append({
                 'cve': cve_id,
-                'cvss': cvss,
+                'cvss': cvss if cvss else 0,  # KEV는 CVSS 없으므로 0
                 'kev': in_kev
             })
     
