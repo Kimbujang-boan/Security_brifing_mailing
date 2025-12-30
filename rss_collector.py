@@ -878,7 +878,7 @@ def main():
     all_entries.extend(nvd_cves)
     
     # CISA KEV에서 실제 악용 중인 CVE 수집 (30일 확장)
-    print("\n\n⚠️  CISA KEV 실제 악용 CVE 수집 중 (최근 30일)...")
+    print("\n\n⚠️  CISA KEV 실제 악용 CVE 수집 중 (최근 15일)...")
     print("=" * 80)
     try:
         url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -888,8 +888,8 @@ def main():
         data = response.json()
         vulnerabilities = data.get('vulnerabilities', [])
         
-        # 최근 30일 이내 추가된 CVE만 필터링
-        cutoff_date = (datetime.now(KST) - timedelta(days=30)).strftime('%Y-%m-%d')
+        # 최근 15일 이내 추가된 CVE만 필터링
+        cutoff_date = (datetime.now(KST) - timedelta(days=15)).strftime('%Y-%m-%d')
         kev_count = 0
         
         for vuln in vulnerabilities:
@@ -911,7 +911,7 @@ def main():
                 })
                 kev_count += 1
         
-        print(f"✅ 완료: 최근 30일 내 CISA KEV - {kev_count}개")
+        print(f"✅ 완료: 최근 15일 내 CISA KEV - {kev_count}개")
         
     except Exception as e:
         print(f"❌ CISA KEV 수집 실패: {e}")
