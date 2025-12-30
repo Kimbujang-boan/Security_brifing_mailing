@@ -86,26 +86,61 @@ def is_in_cisa_kev(cve_id):
     return cve_id in CISA_KEV_CACHE
 
 
-def extract_product_from_cve_description(description, cve_id):
-    """CVE 설명에서 제품명 추출"""
-    # 간단한 패턴 매칭으로 제품명 추출
-    patterns = [
-        r'(?:in|affecting|for)\s+([A-Z][A-Za-z0-9\s\-\.]+?)(?:\s+(?:through|before|prior|version|v\d))',
-        r'([A-Z][A-Za-z0-9\s\-\.]+?)\s+(?:vulnerability|allows|could|has)',
-    ]
-    
-    for pattern in patterns:
-        match = re.search(pattern, description)
-        if match:
-            product = match.group(1).strip()
-            if len(product) > 3 and len(product) < 50:
+def parse_cpe_uri(cpe_uri):
+    """
+    CPE URI에서 vendor와 product 추출
+    형식: cpe:2.3:a:vendor:product:version:...
+    """
+    try:
+        parts = cpe_uri.split(':')
+        if len(parts) >= 5:
+            vendor = parts[3].replace('_', ' ').title()
+            product = parts[4].replace('_', ' ').title()
+            
+            # 더 읽기 좋게 포맷팅
+            if vendor.lower() in product.lower():
+                # 중복 제거 (예: "Microsoft Microsoft Exchange" -> "Microsoft Exchange")
                 return product
-    
-    # CVE ID에서 제품명 추출 시도
-    if '-' in cve_id:
-        return "Unknown Product"
+            else:
+                return f"{vendor} {product}"
+    except:
+        pass
     
     return "Unknown Product"
+
+
+def extract_products_from_cve(cve_data):
+    """
+    NVD CVE 데이터에서 CPE를 사용하여 제품명 추출
+    
+    Args:
+        cve_data: NVD API에서 받은 CVE 데이터
+        
+    Returns:
+        list: 제품명 리스트 (중복 제거됨)
+    """
+    products = set()
+    
+    # configurations에서 CPE 추출
+    configurations = cve_data.get('configurations', [])
+    
+    for config in configurations:
+        nodes = config.get('nodes', [])
+        for node in nodes:
+            cpe_matches = node.get('cpeMatch', [])
+            for cpe_match in cpe_matches:
+                if cpe_match.get('vulnerable', True):  # 취약한 제품만
+                    cpe_uri = cpe_match.get('criteria', '')
+                    if cpe_uri:
+                        product = parse_cpe_uri(cpe_uri)
+                        if product != "Unknown Product":
+                            products.add(product)
+    
+    # 제품이 없으면 Unknown 반환
+    if not products:
+        return ["Unknown Product"]
+    
+    return list(products)
 
 
 def is_within_days(published_date_str, days=0, debug=False):
@@ -306,8 +341,9 @@ def fetch_nvd_api(days=0, debug=False):
             in_kev = is_in_cisa_kev(cve_id)
             kev_marker = " ⚠️ (실제 악용)" if in_kev else ""
             
-            # 제품명 추출
-            product = extract_product_from_cve_description(description, cve_id)
+            # 제품명 추출 (CPE에서 추출 - 더 정확함)
+            products = extract_products_from_cve(cve)
+            product = products[0] if products else "Unknown Product"
             
             nvd_entries.append({
                 'category': '취약점 뉴스',
@@ -319,8 +355,10 @@ def fetch_nvd_api(days=0, debug=False):
                 'cvss_score': cvss_score,
                 'in_kev': in_kev,
                 'product': product,
+                'products': products,  # 모든 영향받는 제품 리스트
                 'cve_id': cve_id
             })
+
         
         filtered_count = len(nvd_entries)
         total_count = len(vulnerabilities)
