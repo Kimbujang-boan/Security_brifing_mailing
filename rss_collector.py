@@ -109,9 +109,95 @@ def parse_cpe_uri(cpe_uri):
     return "Unknown Product"
 
 
-def extract_products_from_cve(cve_data):
+def extract_product_from_text(text, cve_id=""):
     """
-    NVD CVE 데이터에서 CPE를 사용하여 제품명 추출
+    CVE 설명 또는 제목에서 제품명 추출 (개선된 버전)
+    """
+    if not text:
+        return "Unknown Product"
+    
+    # 패턴 1: "in [Product]" 형식
+    patterns = [
+        r'(?:in|affecting|for)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})(?:\s+(?:before|through|prior|version|v\d|\d|allows|could|has))',
+        r'([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})\s+(?:vulnerability|allows|has a|contains)',
+        r'(?:vulnerability in|issue in|flaw in)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})',
+    ]
+    
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            product = match.group(1).strip()
+            # 너무 일반적인 단어는 제외
+            if product.lower() not in ['a vulnerability', 'a security', 'the web', 'information', 'remote code']:
+                if 3 < len(product) < 60:
+                    return product
+    
+    # 패턴 2: 첫 번째 대문자로 시작하는 단어들 (제목에서)
+    if len(text) < 150:  # 제목일 가능성
+        words = text.split()
+        capitalized = []
+        for word in words[:10]:  # 처음 10단어만
+            if word and word[0].isupper() and word.lower() not in ['cve', 'in', 'a', 'the', 'for', 'and', 'or']:
+                capitalized.append(word)
+                if len(capitalized) >= 3:
+                    break
+        
+        if capitalized:
+            product = ' '.join(capitalized)
+            if 3 < len(product) < 60:
+                return product
+    
+    return "Unknown Product"
+
+
+def extract_products_from_cve(cve_data, description="", title=""):
+    """
+    NVD CVE 데이터에서 제품명 추출
+    1. CPE 사용 (있는 경우)
+    2. 설명 텍스트 파싱 (CPE 없는 경우)
+    3. 제목 파싱 (fallback)
+    """
+    products = set()
+    
+    try:
+        # 1. CPE에서 추출 시도
+        configurations = cve_data.get('configurations', [])
+        
+        for config in configurations:
+            nodes = config.get('nodes', [])
+            for node in nodes:
+                cpe_matches = node.get('cpeMatch', [])
+                for cpe_match in cpe_matches:
+                    if cpe_match.get('vulnerable', True):
+                        cpe_uri = cpe_match.get('criteria', '')
+                        if cpe_uri:
+                            product = parse_cpe_uri(cpe_uri)
+                            if product != "Unknown Product":
+                                products.add(product)
+        
+        # CPE에서 제품을 찾았으면 반환
+        if products:
+            return list(products)
+        
+        # 2. 설명에서 추출 (CPE 없을 때)
+        if description:
+            product = extract_product_from_text(description)
+            if product != "Unknown Product":
+                products.add(product)
+        
+        # 3. 제목에서 추출 (fallback)
+        if not products and title:
+            product = extract_product_from_text(title)
+            if product != "Unknown Product":
+                products.add(product)
+    
+    except Exception as e:
+        pass
+    
+    if not products:
+        return ["Unknown Product"]
+    
+    return list(products)
     
     Args:
         cve_data: NVD API에서 받은 CVE 데이터
