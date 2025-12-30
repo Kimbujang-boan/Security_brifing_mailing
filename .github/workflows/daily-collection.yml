@@ -35,4 +35,4 @@ jobs:
     
     - name: Run RSS collector with email
       run: |
-        python rss_collector.py -d 1 --email
+        python rss_collector.py -d 0 --email
