@@ -18,6 +18,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
 import os
+import json
 
 # Windows 콘솔 UTF-8 인코딩 설정
 if sys.platform == 'win32':
@@ -31,16 +32,19 @@ SECURITY_NEWS_RSS_URLS = [
 ]
 
 VULNERABILITY_NEWS_RSS_URLS = [
-    'https://nvd.nist.gov/feeds/xml/cve/misc/nvd-rss.xml',  # NVD — NIST (Recent CVEs RSS)
-    'https://kevfeed.vercel.app/',  # CISA KEV (Known Exploited Vulnerabilities) - community RSS
-    'https://www.boho.or.kr/kr/rss.do?bbsId=B0000302',  # KISA 보호나라 - 취약점 정보(RSS)
-    'https://knvd.krcert.or.kr/rss/securityInfo.do',  # KR-CERT / KNVD - 취약점(RSS)
-    'https://www.exploit-db.com/rss.xml',  # Exploit-DB - Exploits RSS
-    'https://sec.cloudapps.cisco.com/security/center/psirtrss10/CiscoSecurityAdvisory.xml',  # Cisco Security Advisories (RSS)
-    'https://www.vmware.com/security/advisories.xml',  # VMware Security Advisories (RSS)
-    'https://api.msrc.microsoft.com/update-guide/rss',  # Microsoft Security Update Guide (RSS)
-    'https://jvn.jp/en/rss/',  # JVN (Japan Vulnerability Notes) - RSS
-    'http://rss.packetstormsecurity.org/news/'  # Packet Storm Security (RSS)
+    # === 작동하는 RSS 피드 (검증됨) ===
+    'https://www.exploit-db.com/rss.xml',  # Exploit-DB - Exploits ✅
+    'https://api.msrc.microsoft.com/update-guide/rss',  # Microsoft Security Update Guide ✅
+    'https://www.boho.or.kr/kr/rss.do?bbsId=B0000302',  # KISA 보호나라 (가끔 업데이트)
+    'https://knvd.krcert.or.kr/rss/securityInfo.do',  # KR-CERT / KNVD (가끔 업데이트)
+    'https://sec.cloudapps.cisco.com/security/center/psirtrss10/CiscoSecurityAdvisory.xml',  # Cisco
+    
+    # === 새로 추가된 피드 ===
+    'https://www.cisa.gov/cybersecurity-advisories/all.xml',  # CISA 공식 (KEV 대체)
+    'https://www.us-cert.gov/ncas/current-activity.xml',  # US-CERT Current Activity
+    'https://github.com/advisories.atom',  # GitHub Security Advisories
+    
+    # 참고: NVD는 API로 별도 수집 (RSS는 구식 데이터)
 ]
 
 
@@ -159,6 +163,102 @@ def fetch_rss_feed(url, category_name, days=0, debug=False):
             print(f"   상세: {e}")
     
     return recent_entries
+
+
+def fetch_nvd_api(days=0, debug=False):
+    """
+    NVD API를 사용하여 최신 CVE 정보를 가져옴
+    
+    Args:
+        days: 확인할 일수
+        debug: 디버그 모드
+        
+    Returns:
+        list: CVE 항목 리스트
+    """
+    nvd_entries = []
+    
+    try:
+        print(f"\n📡 NVD API에서 CVE 정보 가져오는 중...")
+        
+        # 날짜 범위 설정
+        end_date = datetime.now()
+        start_date = end_date - timedelta(days=days)
+        
+        # NVD API 2.0 endpoint
+        url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+        params = {
+            'pubStartDate': start_date.strftime('%Y-%m-%dT00:00:00.000'),
+            'pubEndDate': end_date.strftime('%Y-%m-%dT23:59:59.999'),
+            'resultsPerPage': 100  # 최대 100개
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        }
+        
+        if debug:
+            print(f"  [DEBUG] API URL: {url}")
+            print(f"  [DEBUG] 시작일: {start_date.strftime('%Y-%m-%d')}")
+            print(f"  [DEBUG] 종료일: {end_date.strftime('%Y-%m-%d')}")
+        
+        response = requests.get(url, params=params, headers=headers, timeout=30)
+        response.raise_for_status()
+        
+        data = response.json()
+        
+        if debug:
+            print(f"  [DEBUG] 전체 CVE 수: {data.get('totalResults', 0)}")
+        
+        # CVE 데이터 파싱
+        vulnerabilities = data.get('vulnerabilities', [])
+        
+        for vuln in vulnerabilities:
+            cve = vuln.get('cve', {})
+            cve_id = cve.get('id', 'Unknown CVE')
+            
+            # 설명 추출
+            descriptions = cve.get('descriptions', [])
+            description = ''
+            for desc in descriptions:
+                if desc.get('lang') == 'en':
+                    description = desc.get('value', '')
+                    break
+            
+            # 게시일
+            published = cve.get('published', '')
+            
+            # CVSS 점수 추출 (있는 경우)
+            metrics = cve.get('metrics', {})
+            cvss_score = 'N/A'
+            if 'cvssMetricV31' in metrics and metrics['cvssMetricV31']:
+                cvss_score = metrics['cvssMetricV31'][0].get('cvssData', {}).get('baseScore', 'N/A')
+            elif 'cvssMetricV2' in metrics and metrics['cvssMetricV2']:
+                cvss_score = metrics['cvssMetricV2'][0].get('cvssData', {}).get('baseScore', 'N/A')
+            
+            nvd_entries.append({
+                'category': '취약점 뉴스',
+                'feed_title': 'NVD (National Vulnerability Database)',
+                'title': f"{cve_id} (CVSS: {cvss_score})",
+                'link': f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                'published': published,
+                'summary': description[:300] if description else 'No description available.'
+            })
+        
+        print(f"✅ 완료: NVD API - {len(nvd_entries)}개의 CVE 수집")
+        
+    except requests.exceptions.Timeout:
+        print(f"❌ NVD API 타임아웃")
+    except requests.exceptions.RequestException as e:
+        print(f"❌ NVD API 네트워크 오류")
+        if debug:
+            print(f"   상세: {e}")
+    except Exception as e:
+        print(f"❌ NVD API 오류 발생")
+        if debug:
+            print(f"   상세: {e}")
+    
+    return nvd_entries
 
 
 def generate_html_email(entries, days=0):
@@ -497,6 +597,12 @@ def main():
         entries = fetch_rss_feed(url, "취약점 뉴스", args.days, args.debug)
         all_entries.extend(entries)
         time.sleep(0.5)  # 서버 부하 방지를 위한 짧은 대기
+    
+    # NVD API에서 CVE 정보 수집 (RSS 대신)
+    print("\n\n🔍 NVD API에서 최신 CVE 수집 중...")
+    print("=" * 80)
+    nvd_cves = fetch_nvd_api(args.days, args.debug)
+    all_entries.extend(nvd_cves)
     
     # 결과 출력
     print("\n\n" + "=" * 80)
