@@ -116,35 +116,60 @@ def extract_product_from_text(text, cve_id=""):
     if not text:
         return "Unknown Product"
     
+    # 제외할 단어 목록 (제품명이 아님)
+    exclude_words = {
+        'this', 'that', 'these', 'those', 'missing', 'null', 'unknown',
+        'vulnerability', 'security', 'cve', 'exploit', 'information', 
+        'remote', 'code', 'execution', 'denial', 'service', 'buffer', 
+        'overflow', 'pointer', 'dereference', 'heap', 'leak', 'memory'
+    }
+    
     # 패턴 1: "in [Product]" 형식
     patterns = [
-        r'(?:in|affecting|for)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})(?:\s+(?:before|through|prior|version|v\d|\d|allows|could|has))',
-        r'([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})\s+(?:vulnerability|allows|has a|contains)',
-        r'(?:vulnerability in|issue in|flaw in)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})',
+        r'(?:in|affecting|for)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,2})(?:\s+(?:before|through|prior|version|v\d|\d|allows|could|has))',
+        r'([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,2})\s+(?:has a vulnerability|allows)',
+        r'(?:vulnerability in|issue in|flaw in)\s+([A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,2})',
     ]
     
     for pattern in patterns:
         match = re.search(pattern, text)
         if match:
             product = match.group(1).strip()
-            # 너무 일반적인 단어는 제외
-            if product.lower() not in ['a vulnerability', 'a security', 'the web', 'information', 'remote code']:
-                if 3 < len(product) < 60:
-                    return product
+            # CVE 패턴 제외 (CVE-2024-1234 형식)
+            if re.match(r'CVE-\d{4}-\d+', product, re.IGNORECASE):
+                continue
+            # 제외 단어 체크
+            product_lower = product.lower()
+            if product_lower in exclude_words:
+                continue
+            # 제외 단어가 포함되어 있는지 체크
+            if any(word in product_lower for word in ['this', 'missing', 'null']):
+                continue
+            if 3 < len(product) < 50:
+                return product
     
     # 패턴 2: 첫 번째 대문자로 시작하는 단어들 (제목에서)
     if len(text) < 150:  # 제목일 가능성
         words = text.split()
         capitalized = []
-        for word in words[:10]:  # 처음 10단어만
-            if word and word[0].isupper() and word.lower() not in ['cve', 'in', 'a', 'the', 'for', 'and', 'or']:
-                capitalized.append(word)
-                if len(capitalized) >= 3:
-                    break
+        for word in words[:8]:  # 처음 8단어만
+            clean_word = word.strip('.,;:()[]')
+            if not clean_word:
+                continue
+            # CVE 패턴 제외
+            if re.match(r'CVE-\d{4}', clean_word, re.IGNORECASE):
+                continue
+            # 대문자로 시작하고 제외 단어가 아닌 경우
+            if clean_word[0].isupper():
+                word_lower = clean_word.lower()
+                if word_lower not in exclude_words and word_lower not in ['in', 'a', 'the', 'for', 'and', 'or', 'of', 'to', 'is', 'are']:
+                    capitalized.append(clean_word)
+                    if len(capitalized) >= 2:  # 2개만 있어도 충분
+                        break
         
         if capitalized:
             product = ' '.join(capitalized)
-            if 3 < len(product) < 60:
+            if 3 < len(product) < 50:
                 return product
     
     return "Unknown Product"
@@ -680,40 +705,105 @@ def generate_html_email(entries, days=0):
         if product_table:
             html += product_table
 
+        # 섹션별로 항목 분류
+        news_entries = [e for e in entries if e.get('category') == '보안 뉴스']
+        kev_entries = [e for e in entries if '실제 악용' in e.get('category', '')]
+        vuln_entries = [e for e in entries if e.get('category') not in ['보안 뉴스'] and '실제 악용' not in e.get('category', '')]
         
-        for i, entry in enumerate(entries, 1):
-            category_class = "security-news" if entry['category'] == "보안 뉴스" else "vuln-news"
-            summary_text = entry.get('summary', '')
-            if summary_text:
-                # HTML 태그 제거 (간단한 방법)
-                import re
-                summary_text = re.sub('<[^<]+?>', '', summary_text)
-                if len(summary_text) > 300:
-                    summary_text = summary_text[:300] + '...'
-            
-            html += f"""
-        <div class="entry">
-            <div class="entry-header">
-                <span class="category-badge {category_class}">{entry['category']}</span>
-                <span class="feed-title">{entry['feed_title']}</span>
-            </div>
-            <div class="entry-title">
-                <a href="{entry['link']}" target="_blank">{entry['title']}</a>
-            </div>
-            <div class="entry-meta">
-                📅 {entry['published']}
+        # 섹션 1: 보안 뉴스
+        if news_entries:
+            html += """
+            <div style="margin-top: 30px; padding: 15px; background-color: #fff3cd; border-left: 4px solid #ffc107; border-radius: 5px;">
+                <h2 style="color: #856404; margin: 0; font-size: 20px;">📰 보안 뉴스</h2>
             </div>
             """
-            
-            if summary_text:
+            for entry in news_entries:
+                summary_text = entry.get('summary', '')
+                if summary_text:
+                    summary_text = re.sub('<[^<]+?>', '', summary_text)
+                    if len(summary_text) > 300:
+                        summary_text = summary_text[:300] + '...'
+                
                 html += f"""
-            <div class="entry-summary">
-                {summary_text}
+            <div class="entry">
+                <div class="entry-header">
+                    <span class="badge badge-security">{entry['category']}</span>
+                    <span class="feed-title">{entry['feed_title']}</span>
+                </div>
+                <div class="entry-title">
+                    <a href="{entry['link']}" target="_blank">{entry['title']}</a>
+                </div>
+                <div class="entry-meta">
+                    📅 {entry['published']}
+                </div>
+                <div class="entry-summary">
+                    {summary_text if summary_text else '<em>요약 없음</em>'}
+                </div>
             </div>
-                """
-            
+            """
+        
+        # 섹션 2: 실제 악용 (CISA KEV)
+        if kev_entries:
             html += """
-        </div>
+            <div style="margin-top: 30px; padding: 15px; background-color: #f8d7da; border-left: 4px solid #dc3545; border-radius: 5px;">
+                <h2 style="color: #721c24; margin: 0; font-size: 20px;">⚠️ 실제 악용 중 (CISA KEV)</h2>
+            </div>
+            """
+            for entry in kev_entries:
+                summary_text = entry.get('summary', '')
+                if summary_text:
+                    summary_text = re.sub('<[^<]+?>', '', summary_text)
+                    if len(summary_text) > 300:
+                        summary_text = summary_text[:300] + '...'
+                
+                html += f"""
+            <div class="entry">
+                <div class="entry-header">
+                    <span class="badge badge-vulnerability">{entry['category']}</span>
+                    <span class="feed-title">{entry['feed_title']}</span>
+                </div>
+                <div class="entry-title">
+                    <a href="{entry['link']}" target="_blank">{entry['title']}</a>
+                </div>
+                <div class="entry-meta">
+                    📅 {entry['published']}
+                </div>
+                <div class="entry-summary">
+                    {summary_text if summary_text else '<em>요약 없음</em>'}
+                </div>
+            </div>
+            """
+        
+        # 섹션 3: CVE 취약점
+        if vuln_entries:
+            html += """
+            <div style="margin-top: 30px; padding: 15px; background-color: #d1ecf1; border-left: 4px solid #17a2b8; border-radius: 5px;">
+                <h2 style="color: #0c5460; margin: 0; font-size: 20px;">🔒 CVE 취약점</h2>
+            </div>
+            """
+            for entry in vuln_entries:
+                summary_text = entry.get('summary', '')
+                if summary_text:
+                    summary_text = re.sub('<[^<]+?>', '', summary_text)
+                    if len(summary_text) > 300:
+                        summary_text = summary_text[:300] + '...'
+                
+                html += f"""
+            <div class="entry">
+                <div class="entry-header">
+                    <span class="badge badge-vulnerability">{entry['category']}</span>
+                    <span class="feed-title">{entry['feed_title']}</span>
+                </div>
+                <div class="entry-title">
+                    <a href="{entry['link']}" target="_blank">{entry['title']}</a>
+                </div>
+                <div class="entry-meta">
+                    📅 {entry['published']}
+                </div>
+                <div class="entry-summary">
+                    {summary_text if summary_text else '<em>요약 없음</em>'}
+                </div>
+            </div>
             """
     
     html += """
