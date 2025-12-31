@@ -472,7 +472,16 @@ def generate_product_table(entries):
         
         if (cvss and cvss >= MIN_CVSS_SCORE) or in_kev:
             product = entry.get('product', 'Unknown')
-            cve_id = entry.get('cve_id', entry.get('title', '').split()[0])
+            
+            # CVE ID 추출 (안전하게)
+            cve_id = entry.get('cve_id')
+            if not cve_id:
+                title = entry.get('title', '')
+                if title:
+                    parts = title.split()
+                    cve_id = parts[0] if parts else 'N/A'
+                else:
+                    cve_id = 'N/A'
             
             if product not in products:
                 products[product] = []
